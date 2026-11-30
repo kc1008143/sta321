@@ -1,0 +1,604 @@
+---
+title: "Forecasting Monthly U.S. Restaurant and Bar Sales with Exponential Smoothing Models"
+author: "Kevin Campoverde"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: yes
+    toc_float: yes
+    toc_depth: 4
+    fig_width: 6
+    fig_height: 4
+    fig_caption: yes
+    number_sections: yes
+    toc_collapsed: yes
+    code_folding: hide
+    code_download: yes
+    smooth_scroll: yes
+    theme: lumen
+    highlight: tango
+editor_options:
+  chunk_output_type: inline
+---
+
+```{=html}
+<style type="text/css">
+h1.title {
+  font-size: 24px;
+  font-weight: bold;
+  color: DarkRed;
+  text-align: center;
+  font-family: "Gill Sans", sans-serif;
+}
+h4.author {
+  font-size: 20px;
+  font-weight: bold;
+  font-family: system-ui;
+  color: DarkRed;
+  text-align: center;
+}
+h4.date {
+  font-size: 18px;
+  font-weight: bold;
+  font-family: system-ui;
+  color: DarkBlue;
+  text-align: center;
+}
+h1 {
+    font-size: 22px;
+    font-weight: bold;
+    font-family: system-ui;
+    color: navy;
+    text-align: left;
+}
+h2 {
+    font-size: 20px;
+    font-weight: bold;
+    font-family: "Times New Roman", Times, serif;
+    color: navy;
+    text-align: left;
+}
+h3 {
+    font-size: 18px;
+    font-weight: bold;
+    font-family: "Times New Roman", Times, serif;
+    color: navy;
+    text-align: left;
+}
+h4 {
+    font-size: 18px;
+    font-weight: bold;
+    font-family: "Times New Roman", Times, serif;
+    color: darkred;
+    text-align: left;
+}
+body { background-color:white; }
+.highlightme { background-color:yellow; }
+p { background-color:white; }
+
+table {
+  border-collapse: collapse;
+  margin: 20px auto;
+  font-size: 14px;
+}
+table td, table th {
+  padding: 6px 12px;
+}
+
+.header-section-number::after {
+  content: ".";
+}
+</style>
+```
+
+```{r setup, include=FALSE}
+# Detect, install and load packages if needed
+if (!require("knitr")) {
+   install.packages("knitr")
+   library(knitr)
+}
+if (!require("forecast")) {
+   install.packages("forecast")
+   library(forecast)
+}
+
+# Chunk output options for the knitted report
+knitr::opts_chunk$set(echo = TRUE,
+                      warning = FALSE,
+                      message = FALSE,
+                      results = TRUE,
+                      comment = NA,
+                      fig.align = 'center'
+                      )
+```
+
+# Introduction
+
+In the following section, we will introduce the purpose and the research question, and then preview the data and the forecasting methods.
+
+## Rationale and Research Question
+
+Food services and drinking establishments can use sales forecasts to guide staffing levels, inventory orders, and budget allocation. In the U.S., average monthly sales of these businesses roughly doubled from 2012 to 2025 and followed a regular pattern every year. For an accurate prediction, a forecast relies on historical monthly data to capture both long-term growth and recurring annual patterns. A sharp decline also occurred from February 2020 to April 2020, when sales decreased by more than half, so a forecasting method must handle an unusual period in the past data.
+
+In the previous report, we decomposed the same series with STL and forecast the seasonally adjusted sales with the drift method. Doing so relied only on the first and last training months to set the growth, and the last training year determined the seasonal pattern. However, the drift method overlooks the historical data between the first and last training months when setting the growth. In this report, we use exponential smoothing, as it can update the estimates of the level, the trend, and the seasonal pattern every month. It accounts for the past data by giving older months less weight rather than none at all. The primary objective of this study is to assess which of eight exponential smoothing models yields the lowest forecast error for monthly U.S. restaurant and bar sales for the 12 months from October 2025 to September 2026. Afterwards, we will use that model to forecast the following 12 months (October 2026 to September 2027). Monthly U.S. sales for food services and drinking places are denoted by $y_t$, the variable of interest.
+
+# Materials
+
+In this section, we will cover where the data come from, how we obtained the data set, the variables, the number of observations, and missing values.
+
+## Data Collection
+
+The dataset is the series "Retail Sales: Food Services and Drinking Places" (series ID MRTSSM722USN) from the U.S. Census Bureau via the Federal Reserve Bank of St. Louis (FRED) (Federal Reserve Bank of St. Louis, 2026). Every month, the U.S. Census Bureau conducts the Monthly Retail Trade Survey across approximately 13,000 retail and food services businesses with paid employees (U.S. Census Bureau, 2026). The total monthly sales (in millions of dollars) are collected from these responses. They are not seasonally adjusted, which preserves the seasonal pattern in the data. Recent months in this series can still be revised in later releases. For this reason, we saved a fixed copy of the data on November 17, 2026. The most recent month in this copy (September 2026) is an initial estimate.
+
+## Loading the Data Set
+
+Every month from January 1992 to September 2026 (417 months) is included in the full dataset. Older observations may be less informative for predicting future values; thus, we restrict our sample to the 180 most recent months, starting in October 2011. This window provides 15 complete seasonal cycles of data, allowing evaluation of the periods before, during, and after the 2020 drop.
+
+```{r read-data}
+# Read the data set directly from GitHub
+url = "https://kc1008143.github.io/sta321/MRTSSM722USN.csv"
+sales.all = read.csv(url, header = TRUE)
+names(sales.all) = c("date", "sales")       # shorter column names
+sales.all$date = as.Date(sales.all$date)    # store the month as a date
+# Keep the 180 most recent months: October 2011 to September 2026
+sales = sales.all[sales.all$date >= as.Date("2011-10-01") &
+                  sales.all$date <= as.Date("2026-09-01"), ]
+n = nrow(sales)                             # number of months used
+```
+
+## Variables
+
+The variables are listed below with their type and a brief description.
+
+```{r variable-table}
+# Table describing each variable
+var_table = data.frame(
+  Variable = c("Month", "Sales"),
+  Type = c("Date (time index)", "Numerical (continuous) - time series"),
+  Description = c("First day of the month the sales are for",
+                  "Total sales of U.S. food services and drinking places that month, in millions of dollars, not seasonally adjusted")
+)
+kable(var_table, caption = "Table 1. Variables in the data set.")
+```
+
+As shown in Table 1, the data set has two variables: month and sales. In a time series, we evaluate a single variable, here monthly sales, over time, and the month gives the order of the observations.
+
+## Sample Size and Missing Values
+
+Table 2 summarizes the number of months, the first and last months, missing values, and skipped months for the full file and for the window used in this report.
+
+```{r sample-size}
+# Number of months, first and last month, missing values, and skipped months
+# skipped month = more than 31 days between two rows
+sample.table = data.frame(
+  Data = c("Full file", "Window used"),
+  Months = c(nrow(sales.all), n),
+  First.month = format(c(min(sales.all$date), min(sales$date)), "%b %Y"),
+  Last.month = format(c(max(sales.all$date), max(sales$date)), "%b %Y"),
+  Missing.values = c(sum(is.na(sales.all$sales)), sum(is.na(sales$sales))),
+  Skipped.months = c(sum(diff(sales.all$date) > 31), sum(diff(sales$date) > 31))
+)
+kable(sample.table, col.names = c("Data", "Months", "First month", "Last month",
+                                  "Missing values", "Skipped months"),
+      caption = "Table 2. Number of months, first and last month, missing values, and skipped months.")
+```
+
+Table 2 provides a brief overview of the full file (417 months) and the 180-month window used in this report (October 2011 to September 2026). Because this window is simply a subset extracted directly from the full file, which has no missing values or skipped months, the window has none either. This means the observations are evenly spaced, with one for every month. Later in Section 3.2, we will split the window of 180 months into two groups: training (168 months) and testing (the 12 most recent months).
+
+# Methodology and Analysis
+
+In the following section, we will assess the series for trend and seasonality to determine the model. Then, we will create two subsets (training and testing data) and fit the exponential smoothing models to the training data. Finally, we will compare the models' accuracy on the training data and their forecast errors on the testing data. The model with the smallest errors will be refitted on all 180 months to forecast the next 12 months.
+
+## Exploratory Data Analysis
+
+Before we build the forecasting models, we plot the series, summarize each year, and decompose the series to look for a trend, seasonality, changes in the size of the seasonal swings, changes in the growth rate, and unusual periods. These findings will help identify which of the smoothing models to fit and how we expect them to perform.
+
+### Time Series Plot
+
+Figure 1 is the time series plot of the monthly sales over the 180-month window.
+
+```{r ts-plot, fig.height=4.8, fig.width=8.5, fig.cap="Figure 1. Monthly sales of U.S. food services and drinking places, October 2011 to September 2026 (millions of dollars, not seasonally adjusted). The shaded region marks the 12-month testing data, whereas the unshaded region represents the 168-month training data."}
+# Time series plot of the 180 months
+par(mar = c(4, 5, 3, 1))
+plot(sales$date, sales$sales, type = "l", col = "steelblue", lwd = 2,
+     xlab = "Month", ylab = "", yaxt = "n",
+     main = "Monthly Sales of U.S. Food Services and Drinking Places")
+# y-axis in steps of 10,000 with commas
+axis(2, at = seq(30000, 100000, 10000), las = 1, cex.axis = 0.8,
+     labels = format(seq(30000, 100000, 10000), big.mark = ",", scientific = FALSE))
+mtext("Sales (millions of dollars)", side = 2, line = 3.8)
+# Shaded testing year
+rect(as.Date("2025-10-01"), 0, as.Date("2026-09-30"), 120000,
+     col = rgb(0.9, 0.5, 0.5, 0.25), border = NA)
+text(as.Date("2026-03-15"), 33000, "Testing\nmonths", cex = 0.75, col = "firebrick")
+```
+
+As shown in Figure 1, there appears to be an upward trend, with sales roughly doubling over the 15-year window. There are indications of a 12-month seasonal period, as the series repeats a similar pattern from year to year. Additionally, the seasonal swings appear substantially wider in recent years as sales increased. The most extreme deviation from the series’ behavior occurs between February 2020 and April 2020, at the start of the COVID-19 pandemic, with sales dropping from \$62,258 million to \$29,984 million (Table 3). Notably, this is the lowest monthly sales value recorded in the observation period. There was a large dip in sales during the winter of 2020–2021, shortly after a partial recovery, dropping to \$48,958 million in February 2021 (Table 3). The series is not stationary, as it has both a trend and seasonality.
+
+### Yearly Summary, Seasonal Swings, and Growth
+
+To check whether the seasonal swings stay the same size or grow with the level of sales, and whether the growth is slowing down, Table 3 lists the average, the lowest and highest months, the seasonal swing (highest month minus lowest month), and the growth of the average from the previous year.
+
+```{r year-table}
+# Yearly summary: average, lowest and highest month, and the seasonal swing
+year = as.numeric(format(sales$date, "%Y"))
+month.name.s = format(sales$date, "%b")   # abbreviated month names
+# month with the lowest and highest sales of each year
+low.month  = tapply(1:n, year, function(i) month.name.s[i][which.min(sales$sales[i])])
+high.month = tapply(1:n, year, function(i) month.name.s[i][which.max(sales$sales[i])])
+year.table = data.frame(
+  Year = as.character(unique(year)),
+  Months = as.vector(table(year)),
+  Average = as.vector(tapply(sales$sales, year, mean)),
+  Low = as.vector(tapply(sales$sales, year, min)),
+  Low.month = as.vector(low.month),
+  High = as.vector(tapply(sales$sales, year, max)),
+  High.month = as.vector(high.month)
+)
+# swing = highest month - lowest month, also as % of the yearly average
+year.table$Swing = year.table$High - year.table$Low
+year.table$Swing.pct = 100 * year.table$Swing / year.table$Average
+# growth of the yearly average from the previous year (complete years only)
+year.table$Growth = c(NA, 100 * (year.table$Average[-1] / year.table$Average[-nrow(year.table)] - 1))
+year.table$Growth[year.table$Year %in% c("2012", "2026")] = NA   # 2011 and 2026 are incomplete
+options(knitr.kable.NA = "")
+kable(year.table, digits = c(0, 0, 0, 0, 0, 0, 0, 0, 1, 1), format.args = list(big.mark = ","),
+      col.names = c("Year", "Months", "Average", "Lowest", "Lowest month",
+                    "Highest", "Highest month", "Swing", "Swing (%)", "Growth (%)"),
+      caption = "Table 3. Yearly summary of monthly sales. Average (the average monthly sales), Lowest, Highest, and Swing are in millions of dollars. Swing (%) is the swing as a percentage of the average. Growth (%) is the change in the average from the previous year, shown only when both years are complete (2011, with 3 months, and 2026, with 9 months, are incomplete years, so their swings cover only part of a year).")
+```
+
+From 2012 to 2025, the relative swing (the swing as a percentage of the yearly average) remains within a narrow range (13.4% to 19.8%), excluding the 2020–2022 period. Average monthly sales roughly doubled, increasing from \$42,690 million to \$86,061 million, while the seasonal swing almost tripled, from \$5,859 million to \$17,007 million. Table 3 therefore indicates that seasonal swings grow with the level of sales rather than staying the same size. It is worth noting that the large deviations in relative swings occur during the COVID-19 years (2020–2022), and 2020 and 2021 include the abrupt drops in spring 2020 and winter 2020–21.
+
+In the growth column, we can assess the percentage change in the yearly average from year to year. The outliers in the column arise during 2020–2022, where there is a steep decline (−16.9% in 2020) followed by a sharp rise (27.5% in 2021). However, outside of that period, the growth stayed between 3.3% and 8.3%, signaling a steady growth rate. The most recent complete years (2023–2025) did not show a steady slowdown (5.8%, 3.3%, and 4.9%), suggesting the upward trend is not leveling off.
+
+Furthermore, excluding 2020, the trough month in each complete calendar year was either January or February. In 2020, April had the lowest sales of both the year and the entire window. The months with the highest sales were less consistent, going from March, May, and December in 2012–2017, to August in 2018–2019, and May in 2022, 2024, and 2025, with December in 2023 (excluding 2020 and 2021). This may indicate a slow shift in the seasonal pattern over time.
+
+### Classical Multiplicative Decomposition
+
+Since the series appears multiplicative, Figure 2 shows its classical multiplicative decomposition. The trend is a centered 12-month moving average, the seasonal factors are the average detrended values for each calendar month, and the random component is what remains.
+
+```{r classical-decomp, fig.height=7, fig.width=8.5, fig.cap="Figure 2. Classical multiplicative decomposition of monthly sales, October 2011 to September 2026. From top to bottom: the observed sales and the trend (millions of dollars), the seasonal factors (1 = an average month), and the random component (1 = no random error)."}
+# Time series object (12 months per year, starts October 2011)
+sales.ts = ts(sales$sales, frequency = 12, start = c(2011, 10))
+# Classical multiplicative decomposition of the 180 months
+decomp.sales = decompose(sales.ts, type = "multiplicative")
+# 4 panels: observed, trend, seasonal, random
+par(mfrow = c(4, 1), mar = c(2, 6.5, 2, 1), oma = c(2, 0, 0, 0))
+plot(sales.ts, col = "steelblue", lwd = 1.5, xlab = "", ylab = "", yaxt = "n",
+     main = "Observed sales")
+axis(2, at = seq(30000, 90000, 20000), las = 1, cex.axis = 0.8,
+     labels = format(seq(30000, 90000, 20000), big.mark = ",", scientific = FALSE))
+mtext("Millions of dollars", side = 2, line = 4.5, cex = 0.7)
+plot(decomp.sales$trend, col = "darkred", lwd = 2, xlab = "", ylab = "", yaxt = "n",
+     main = "Trend")
+axis(2, at = seq(40000, 90000, 10000), las = 1, cex.axis = 0.8,
+     labels = format(seq(40000, 90000, 10000), big.mark = ",", scientific = FALSE))
+mtext("Millions of dollars", side = 2, line = 4.5, cex = 0.7)
+plot(decomp.sales$seasonal, col = "navy", xlab = "", ylab = "Factor",
+     main = "Seasonal factors", las = 1, cex.axis = 0.8)
+plot(decomp.sales$random, type = "n", xlab = "", ylab = "Factor",
+     main = "Random component", las = 1, cex.axis = 0.8, ylim = c(0.5, 1.3))
+abline(h = 1, lty = 2, col = "gray60")
+# Bars measured from 1 (no random error)
+segments(time(decomp.sales$random), 1, time(decomp.sales$random), decomp.sales$random,
+         col = "gray30")
+# Label the random component in April 2020
+r2020 = window(decomp.sales$random, start = c(2020, 4), end = c(2020, 4))
+text(2020.35, 0.58, paste("Apr 2020:", round(r2020, 2)), pos = 4, cex = 0.8)
+mtext("Year", side = 1, outer = TRUE, line = 0.5, cex = 0.8)
+```
+
+The trend shows a rise in sales, starting from about \$42,000 million in 2012 to about \$89,000 million in early 2026. In 2020, there was a large dip recorded. Furthermore, seasonal factors are highest in May and August, at about 1.05 and 1.04, whereas the lowest are found in January and February, at about 0.93, or about 7% below the trend. The random component fell to 0.57 in April 2020, meaning sales that month were about 43% below what the trend and the seasonal factor would give. Other than the months from November 2019 to July 2021, the value stayed between about 0.93 and 1.06.
+
+### Model Justification
+
+The results above lead to the following choices for the smoothing models.
+
+- **Seasonal models:** Figures 1 and 2 indicate there is a pattern every 12 months across the years. Therefore, we expect the Holt-Winters models to forecast more accurately, as they include a seasonal part that simple exponential smoothing (SES) and Holt's models do not account for. Nonetheless, we fit SES and Holt's models to measure how much the seasonal part adds.
+- **Trend:** An upward trend appears in Figure 1, suggesting the models need a trend part. SES assumes there is no trend, and its forecasts stay flat at the last estimated level.
+- **Multiplicative seasonality:** Table 3 shows that the seasonal swing grows with the level of sales. Therefore, we expect multiplicative Holt-Winters models, where each month's seasonal effect is a percentage of the level, to provide greater forecast accuracy in comparison to additive models. Multiplicative models are able to handle growing swings directly, which makes a log transformation unnecessary. We fit both versions to check this expectation.
+- **Damping:** Since the growth column in Table 3 does not show a steady slowdown, the data do not suggest a need for damping. To be more thorough, we fit damped versions to compare their accuracy.
+- **Percentage trend:** Outside 2020–2022, the yearly growth stayed between 3.3% and 8.3% (Table 3), which is consistent with growth by a similar percentage each year rather than by a fixed dollar amount. Therefore, we also fit Holt's model with an exponential (percentage) trend, with damping, to see how this type of trend performs.
+
+## 12-Month Testing Data and 168-Month Training Data
+
+To evaluate the forecasts, we hold out the 12 most recent months (October 2025 to September 2026) as testing data since this period covers one full seasonal cycle. This allows every calendar month to be accounted for once. The testing year is the same as in the previous report. For the training data used to estimate the smoothing parameters, we use the remaining period from October 2011 to September 2025 (168 months). Unlike the drift method in the previous report, which depends on the first training month, exponential smoothing gives older months smaller weights in the forecasts.
+
+```{r split}
+# Testing data: the last 12 months (October 2025 to September 2026)
+test.ts = window(sales.ts, start = c(2025, 10))
+test.data = as.vector(test.ts)
+# Training data: the 168 months from October 2011 to September 2025
+train168.ts = window(sales.ts, start = c(2011, 10), end = c(2025, 9))
+# Summary table of the split
+window.table = data.frame(
+  Window = c("Training", "Testing"),
+  First = c("Oct 2011", "Oct 2025"),
+  Last = c("Sep 2025", "Sep 2026"),
+  Months = c(length(train168.ts), length(test.ts))
+)
+kable(window.table, col.names = c("Data", "First month", "Last month", "Months"),
+      caption = "Table 4. Training data and testing data.")
+```
+
+Table 4 shows that the training data contain 168 months ending in September 2025, and the testing data contain the 12 months that follow.
+
+## Eight Exponential Smoothing Models
+
+A smoothing parameter ranges from 0 to 1, where a larger value puts more weight on recent months in contrast to a smaller value. A smaller value, near 0, indicates that part of the model changes very little over time. For example, in simple exponential smoothing, the weighted average of all past months determines the forecast for the next month,
+
+$$
+\hat{y}_{T+1|T} = \alpha y_T + \alpha(1-\alpha)y_{T-1} + \alpha(1-\alpha)^2y_{T-2} + \cdots,
+$$
+
+so the weights shrink by a factor of $(1-\alpha)$ for each month further back. The models are:
+
+- **SES:** a level only (smoothing parameter $\alpha$). The forecasts are flat.
+- **Holt linear:** a level and a trend ($\alpha$ and $\beta$). The forecasts follow a straight line.
+- **Holt additive damped:** Holt linear with a damping parameter $\phi$ that flattens the trend over time.
+- **Holt exponential damped:** a trend that grows by a percentage instead of a fixed amount, with damping.
+- **HW additive:** Holt-Winters with a level, a trend, and a seasonal part ($\alpha$, $\beta$, and $\gamma$). Each month's seasonal effect is a fixed dollar amount.
+- **HW multiplicative:** Holt-Winters where each month's seasonal effect is a factor that multiplies the level, so the seasonal swings grow with sales.
+- **HW additive damped** and **HW multiplicative damped:** the two Holt-Winters models with the damping parameter $\phi$.
+
+The models above are fitted within the training period, and we estimate their smoothing parameters from the training data and forecast the 12 testing months.
+
+```{r models}
+# Eight smoothing models fitted to the 168 training months, 12-month forecasts
+fit1 = ses(train168.ts, h = 12)                                             # SES
+fit2 = holt(train168.ts, initial = "optimal", h = 12)                       # Holt linear
+fit3 = holt(train168.ts, damped = TRUE, h = 12)                             # Holt additive damped
+fit4 = holt(train168.ts, exponential = TRUE, damped = TRUE, h = 12)         # Holt exponential damped
+fit5 = hw(train168.ts, h = 12, seasonal = "additive")                       # HW additive
+fit6 = hw(train168.ts, h = 12, seasonal = "multiplicative")                 # HW multiplicative
+fit7 = hw(train168.ts, h = 12, seasonal = "additive", damped = TRUE)        # HW additive damped
+fit8 = hw(train168.ts, h = 12, seasonal = "multiplicative", damped = TRUE)  # HW multiplicative damped
+# Plain names used in the tables
+model.names = c("SES", "Holt linear", "Holt additive damped", "Holt exponential damped",
+                "HW additive", "HW multiplicative", "HW additive damped",
+                "HW multiplicative damped")
+```
+
+## Training Accuracy of the Eight Models
+
+To determine which model fits best, we first compare how closely each model's fitted values align with the 168 training months. The fitted value is what the model predicts for a month from the prior months, and the training error is $e_t = y_t - \hat{y}_t$. Table 5 summarizes the three measures.
+
+- **MSE:** the average of the squared training errors, in squared millions of dollars.
+- **MAPE:** the average size of the training errors as a percentage of the actual sales, $\frac{100}{T}\sum_{t=1}^{T}\left|\frac{e_t}{y_t}\right|$.
+- **ACF1:** the lag-1 autocorrelation of the training errors, which is the correlation between each month's error and the error of the month before. A value near 0 means that an error in one month says little about the error in the next month.
+
+Essentially, a smaller value in both MSE and MAPE indicates the model has a closer fit. MSE and MAPE are carried over when we measure the accuracy on the testing data in Section 3.7, so the results can be compared directly across the two tables.
+
+```{r training-accuracy}
+# Training accuracy: MSE (RMSE squared), MAPE, and ACF1 of the training errors
+accuracy.table = rbind(accuracy(fit1), accuracy(fit2), accuracy(fit3), accuracy(fit4),
+                       accuracy(fit5), accuracy(fit6), accuracy(fit7), accuracy(fit8))
+accuracy.table = data.frame(Model = model.names,
+                            MSE = accuracy.table[, "RMSE"]^2,
+                            MAPE = accuracy.table[, "MAPE"],
+                            ACF1 = accuracy.table[, "ACF1"])
+kable(accuracy.table, digits = c(0, 0, 2, 2), format.args = list(big.mark = ","),
+      row.names = FALSE,
+      col.names = c("Model", "MSE (squared millions of dollars)", "MAPE (%)",
+                    "ACF1 (lag-1 autocorrelation of errors)"),
+      caption = "Table 5. Accuracy measures of the eight smoothing models on the 168 training months (October 2011 to September 2025).")
+```
+
+Table 5 shows that the non-seasonal models fit the training data less closely than the Holt-Winters models, with larger MSE and MAPE values. Among the Holt-Winters models, the additive model has the lowest MSE (8,377,056), whereas the multiplicative damped model has the lowest MAPE (2.86%). The ACF1 values are similar for all models (0.00 to 0.15) except the HW multiplicative model (0.53). This indicates that its training errors tended to stay in the same direction from one month to the next, which is examined further in Section 3.5.
+
+## Training Errors With and Without March 2020 to December 2022
+
+We examine the potential effect of the months of 2020–2022 on the training measures to see how heavily these outliers influence the values. Table 3 shows that the seasonal swings in 2020–2022 were above the range of the other years, and Figure 1 shows that the drop first began in March 2020. With these factors considered, we recompute MAPE and the lag-1 autocorrelations of the training errors of the four Holt-Winters models in Table 6 by removing the 34 months from March 2020 to December 2022. The lag-1 autocorrelation without these months uses only pairs of consecutive months that are both outside this period. Each model's estimated alpha is listed in Table 6 as well.
+
+```{r covid-check}
+# Training errors with and without March 2020 - December 2022 (Holt-Winters models)
+train.dates = sales$date[1:168]
+excl = train.dates >= as.Date("2020-03-01") & train.dates <= as.Date("2022-12-01")
+keep.pair = !excl[-1] & !excl[-168]       # both months of the pair are kept
+hw.fits = list(fit5, fit6, fit7, fit8)
+covid.table = data.frame(Model = model.names[5:8], Alpha = NA, MAPE.all = NA,
+                         MAPE.excl = NA, Lag1.all = NA, Lag1.excl = NA)
+for (i in 1:4) {
+  e = as.vector(train168.ts - fitted(hw.fits[[i]]))    # training errors
+  pe = 100 * abs(e / as.vector(train168.ts))           # absolute percentage errors
+  covid.table$Alpha[i] = hw.fits[[i]]$model$par["alpha"]
+  covid.table$MAPE.all[i] = mean(pe)
+  covid.table$MAPE.excl[i] = mean(pe[!excl])
+  covid.table$Lag1.all[i] = cor(e[-1], e[-168])        # error vs. error of the month before
+  covid.table$Lag1.excl[i] = cor(e[-1][keep.pair], e[-168][keep.pair])
+}
+kable(covid.table, digits = 2, format.args = list(nsmall = 2), row.names = FALSE,
+      col.names = c("Model", "Alpha", "MAPE (%), all 168 months",
+                    "MAPE (%), without Mar 2020 to Dec 2022",
+                    "Lag-1 autocorrelation, all 168 months",
+                    "Lag-1 autocorrelation, without Mar 2020 to Dec 2022"),
+      caption = "Table 6. Estimated alpha and training errors of the four Holt-Winters models, with all 168 training months and without the 34 months from March 2020 to December 2022 (134 months).")
+```
+
+Excluding the months from March 2020 to December 2022, the HW multiplicative model goes from the highest MAPE to the smallest of the four (1.71%). Its ACF1 falls from 0.53 to −0.01, highlighting that the high training error autocorrelation in Table 5 comes mainly from this unusual period. With an alpha of 0.40, the model takes longer to adjust after sudden changes because it places only 40% of the weight on the newest month, which may explain why errors in the same direction followed one another. The other three models, with alpha near 1, place almost all the weight on the most recent month. The lag-1 autocorrelations also change for these three models, decreasing to a range of −0.41 to −0.35, which indicates an error in one direction tends to be followed by an error in the other direction. These unusual months heavily influence the training results; therefore, we focus on the testing data to determine which of the Holt-Winters models performs most accurately.
+
+## Forecasts and Actual Sales in the Testing Months
+
+Figure 3 compares the models with and without seasonal parts so we can better understand their behavior. We can see the last 36 training months along with the forecasts of each model, which we compare to the actual values over the 12 testing months.
+
+```{r forecast-plot, fig.height=8, fig.width=8.5, fig.cap="Figure 3. Monthly sales for the last 36 training months (black), the actual sales of the 12 testing months (gray), and the forecasts of the eight smoothing models (colored lines), in millions of dollars. The shaded region marks the 12 testing months, and dashed lines mark the damped models. In the top panel, the SES and the two damped Holt forecasts nearly overlap. Top: models without a seasonal part. Bottom: Holt-Winters models."}
+# Last 36 training months, actual testing sales, and the forecasts of each model
+test.dates = seq(as.Date("2025-10-01"), as.Date("2026-09-01"), by = "month")
+recent = 133:168
+fit.list = list(fit1, fit2, fit3, fit4, fit5, fit6, fit7, fit8)
+cols = c("firebrick", "navy", "darkorange3", "darkgreen")
+ltys = c(1, 1, 2, 2)                                   # dashed = damped models
+panel.titles = c("Models Without a Seasonal Part", "Holt-Winters Models")
+tick.dates = seq(as.Date("2023-01-01"), as.Date("2026-07-01"), by = "6 months")
+par(mfrow = c(2, 1), mar = c(4, 5, 3, 1))
+for (p in 1:2) {
+  idx = if (p == 1) 1:4 else 5:8                       # models in this panel
+  plot(sales$date[recent], sales$sales[recent], type = "l", lwd = 2, xaxt = "n", yaxt = "n",
+       xlim = c(sales$date[133], as.Date("2026-09-01")), ylim = c(70000, 100000),
+       xlab = "Month", ylab = "", main = panel.titles[p])
+  # month labels every 6 months
+  axis.Date(1, at = tick.dates, format = "%b %Y", cex.axis = 0.75)
+  axis(2, at = seq(70000, 100000, 5000), las = 1, cex.axis = 0.75,
+       labels = format(seq(70000, 100000, 5000), big.mark = ","))
+  mtext("Sales (millions of dollars)", side = 2, line = 3.8, cex = 0.8)
+  # shaded testing months, same as Figure 1
+  rect(as.Date("2025-10-01"), 0, as.Date("2026-09-30"), 120000,
+       col = rgb(0.9, 0.5, 0.5, 0.25), border = NA)
+  # actual testing sales, joined to the last training month
+  lines(c(sales$date[168], test.dates), c(sales$sales[168], test.data), lwd = 2.5, col = "gray45")
+  points(test.dates, test.data, pch = 20, col = "gray45")
+  # forecasts
+  for (k in 1:4) {
+    lines(test.dates, fit.list[[idx[k]]]$mean, col = cols[k], lwd = 1.5, lty = ltys[k])
+    points(test.dates, fit.list[[idx[k]]]$mean, pch = 14 + k, col = cols[k], cex = 0.7)
+  }
+  legend("topleft", c("Training sales", "Actual testing sales", model.names[idx]),
+         col = c("black", "gray45", cols), lty = c(1, 1, ltys), lwd = c(2, 2.5, 1.5, 1.5, 1.5, 1.5),
+         pch = c(NA, 20, 15:18), bty = "n", cex = 0.7)
+}
+```
+
+The forecasts of the models without the seasonal part in Figure 3 show a slight linear rise or stay nearly flat, failing to follow the month-to-month changes in sales. However, the Holt-Winters models follow the monthly ups and downs, and all four forecasts stay close to one another. From December 2025 to February 2026, the forecasted sales are above the actual sales. It is not until April 2026 that all four forecasts fall below the actual values. Of the four Holt-Winters models, the HW multiplicative forecasts stay most aligned with the actual sales from April to September 2026.
+
+## Forecast Errors on the 12 Testing Months
+
+We measure the forecast errors with the same two measures as in Table 5, now applied to the 12 testing months, where $e_i = y_i - \hat{y}_i$ is the forecast error of testing month $i$ and $k = 12$. For both, a smaller value means more accurate forecasts.
+
+- **Mean absolute percentage error (MAPE):** the average size of the errors as a percentage of the actual sales.
+
+  $$
+  \text{MAPE} = \frac{100}{k} \sum_{i=1}^{k} \left| \frac{e_i}{y_i} \right|
+  $$
+
+- **Mean squared error (MSE):** the average of the squared errors, in squared millions of dollars. Squaring gives more weight to large errors.
+
+  $$
+  \text{MSE} = \frac{1}{k} \sum_{i=1}^{k} e_i^2
+  $$
+
+```{r test-errors}
+# Forecast errors on the testing data: MSE and MAPE (dividing by the actual sales)
+acc.fun = function(test.data, mod.obj){
+  PE = 100*(test.data - mod.obj$mean)/test.data   # percentage errors
+  MAPE = mean(abs(PE))
+  ###
+  E = test.data - mod.obj$mean                    # errors in millions of dollars
+  MSE = mean(E^2)
+  ###
+  accuracy.metric = c(MSE = MSE, MAPE = MAPE)
+  accuracy.metric
+}
+pred.accuracy = rbind(acc.fun(test.data = test.data, mod.obj = fit1),
+                      acc.fun(test.data = test.data, mod.obj = fit2),
+                      acc.fun(test.data = test.data, mod.obj = fit3),
+                      acc.fun(test.data = test.data, mod.obj = fit4),
+                      acc.fun(test.data = test.data, mod.obj = fit5),
+                      acc.fun(test.data = test.data, mod.obj = fit6),
+                      acc.fun(test.data = test.data, mod.obj = fit7),
+                      acc.fun(test.data = test.data, mod.obj = fit8))
+pred.accuracy = data.frame(Model = model.names, pred.accuracy)
+kable(pred.accuracy, digits = c(0, 0, 2), format.args = list(big.mark = ","),
+      row.names = FALSE,
+      col.names = c("Model", "MSE (squared millions of dollars)", "MAPE (%)"),
+      caption = "Table 7. Forecast errors of the eight smoothing models on the 12 testing months (October 2025 to September 2026).")
+```
+
+In Table 7, the measures on the testing data show that HW multiplicative yields the smallest MAPE (1.90%) along with the smallest MSE (3,481,848). Both HW additive and HW multiplicative damped follow with the next smallest values: HW additive has the next smallest MSE, and HW multiplicative damped has the next smallest MAPE, ahead of HW additive by only 0.01 percentage points. As expected in Section 3.1.4, the models without the seasonal part have the largest errors.
+
+For the 12 testing months, the multiplicative versions of the HW model produce more accurate forecasts than their additive versions (MAPE of 1.90% compared with 2.84%, and 2.83% compared with 3.88% for the damped versions). These results support the expectations in Section 3.1.4 and the growing seasonal swings seen in Table 3. Furthermore, the damped models, which assume the growth slows over time, also have larger errors (MAPE of 2.83% compared with 1.90% for HW multiplicative, 3.88% compared with 2.84% for HW additive, and 5.32% compared with 4.15% for Holt linear).
+
+## Choosing and Refitting the Final Model
+
+To choose our final model, we consider both the training data and the testing data, and then we refit it on all 180 months. The training measures in Table 5 separate the four Holt-Winters models from the non-seasonal models, but they do not settle on only one Holt-Winters model. We further examine the effects of the unusual period (March 2020 to December 2022) in Table 6 and find that it heavily influences these measures. Table 7 summarizes the results from the testing data, so we may determine which model forecasts the 12 testing months most accurately. Since the Holt-Winters multiplicative model produces the lowest MAPE and MSE on the testing data, we choose it as the final model.
+
+Since the testing months were not used to estimate the smoothing parameters, we refit HW multiplicative on all 180 months (October 2011 to September 2026) so that the final model also uses the 12 most recent months. Table 8 lists the smoothing parameters estimated from the 168 training months and from all 180 months.
+
+```{r final-model}
+# Refit the final model (HW multiplicative) on all 180 months, 12-month forecast
+final.model = hw(sales.ts, h = 12, seasonal = "multiplicative")
+smoothing.parameter = data.frame(
+  Parameter = c("Alpha (level)", "Beta (trend)", "Gamma (seasonal)"),
+  Training = fit6$model$par[1:3],
+  Final = final.model$model$par[1:3]
+)
+kable(smoothing.parameter, digits = 4, row.names = FALSE,
+      col.names = c("Smoothing parameter", "Estimate, 168 training months",
+                    "Estimate, all 180 months (final model)"),
+      caption = "Table 8. Estimated smoothing parameters of the Holt-Winters multiplicative model, fitted to the 168 training months and refitted to all 180 months.")
+```
+
+The refit changed the estimated $\alpha$ from 0.3987 to 0.4385, while $\beta$ and $\gamma$ stayed at 0.0001. Under the final model, the parameters can be read as follows.
+
+- **Alpha (level) = 0.4385:** With every new month, the estimated level moves about 44% of the way toward that month's seasonally adjusted sales. Considering the weights in Section 3.3, the latest month receives a weight of about 0.44, the month prior about 0.25, and the month before that about 0.14. Most of the weight is placed on the last several months.
+- **Beta (trend) = 0.0001:** The estimated slope of the trend changes very little throughout the 180 months. Thus, the model continues the trend at almost the same monthly increase.
+- **Gamma (seasonal) = 0.0001:** This value is essentially zero, so the estimated seasonal factors barely change from year to year. The model treats the seasonal pattern as fixed, even though Table 3 suggests that the month with the highest sales may have shifted over time.
+
+## Forecasts for October 2026 to September 2027
+
+With the final model, we forecast monthly sales for October 2026 to September 2027. Table 9 includes these forecasts with 95% prediction intervals. If the model is correct, about 95% of such intervals should contain the actual values in the long run.
+
+```{r final-forecast}
+# Forecasts of the final model for the next 12 months with 95% prediction intervals
+fcst.dates = seq(as.Date("2026-10-01"), by = "month", length.out = 12)
+final.fcst = data.frame(Month = format(fcst.dates, "%b %Y"),
+                        Forecast = as.vector(final.model$mean),
+                        Lower = as.vector(final.model$lower[, "95%"]),
+                        Upper = as.vector(final.model$upper[, "95%"]))
+kable(final.fcst, digits = 0, format.args = list(big.mark = ","), row.names = FALSE,
+      col.names = c("Month", "Forecast", "95% lower limit", "95% upper limit"),
+      caption = "Table 9. Forecasts of monthly sales (millions of dollars) from the final Holt-Winters multiplicative model for October 2026 to September 2027, with 95% prediction intervals.")
+```
+
+The forecasts follow the same seasonal pattern as the data, with the lowest forecasted values in January and February 2027 (\$86,449 million and \$85,873 million). During May 2027, the forecasts show the highest value. Additionally, the prediction intervals generally widen the further away the forecast month is (from about \$10,500 million above and below the forecast in October 2026 to about \$18,200 million in September 2027).
+
+All things considered, the forecasts of the four Holt-Winters models follow the seasonal pattern of the testing year, which the forecasts of the other four non-seasonal models fail to do. Of the eight models, the Holt-Winters multiplicative model yields the most accurate forecasts for the 12 testing months. The training measures, however, do not point to a single model and depend heavily on the months from March 2020 to December 2022 (Table 6). Ultimately, the results compare the eight models over these 12 testing months and cannot show which model is most accurate overall.
+
+# Results and Conclusions
+
+This section summarizes the findings in plain language.
+
+- **Most accurate model:** The Holt-Winters multiplicative model produces the most accurate forecasts for the testing months of October 2025 to September 2026, following both the yearly pattern and the growth in sales. Its forecasts of restaurant and bar sales are off by about 1.9% on average.
+- **The yearly pattern matters:** For these 12 months, the four models that include the yearly pattern of slow January and February months perform better than the four models that do not (about 1.9% to 3.9% off compared with about 4.2% to 5.4% off).
+- **Seasonal swings grow with sales:** In the testing period, the models where the busy and slow months move up and down by a percentage of sales, rather than by a fixed dollar amount, are more accurate.
+- **Flattening the growth did not help:** In all three comparisons for these 12 months, a model that flattens the growth over time was less accurate than the same model without flattening.
+- **Next year's forecast:** The final model predicts the slowest months during January and February 2027 (about \$86,000 million each) and the busiest month in May 2027 (about \$98,600 million). The 95% prediction interval is about 11% above and below the forecast for October 2026, increasing to about 20% for September 2027.
+
+# General Discussion
+
+This section will interpret the findings in relation to the research question and cover how we can use the information, the limitations, and future improvements.
+
+## Answering the Research Question
+
+During the 12 testing months, the Holt-Winters multiplicative model produces the most accurate forecasts of monthly U.S. restaurant and bar sales out of all eight exponential smoothing models, with the smallest MAPE (1.90%) and MSE (3,481,848). The model is then refitted on all 180 months and forecasts monthly sales between about \$85,900 million and \$98,600 million for October 2026 to September 2027.
+
+## Recommendations
+
+These results could be used by restaurant owners, suppliers, and analysts who forecast monthly sales for the next year. Since the forecasts are for total U.S. sales, individual businesses would need to compare them with their own sales patterns.
+
+- **Plan around the slow and busy months:** Restaurants and bars can be better prepared during the slowest and busiest months by adjusting staffing schedules and inventory. For 2027, they can look to lower inventory in January and February and bring it back up from March through August (Table 9).
+- **Plan for a range, not one number:** Estimates are rarely exact in predicting sales; therefore, using the range of the prediction interval is more valuable than relying on a single forecast.
+- **Update the forecasts each month:** The prediction intervals get larger the further ahead the forecasts go. Refitting the model each month as new data are released could keep the nearest forecasts more up to date.
+
+## Limitations
+
+The following limitations should be kept in mind when using these results.
+
+1. **The 2020 drop:** The training data include the April 2020 drop and the 2020–2022 period, which changed the training measures and may have affected the estimated smoothing parameters (Table 6).
+2. **One testing year:** The model comparison uses only October 2025 to September 2026, so a different testing year could give a different order.
+3. **Errors that carry over:** The training errors of the HW multiplicative model had a lag-1 autocorrelation of 0.53 (Table 5), mostly from 2020–2022 (Table 6), so the model did not capture all of the month-to-month pattern in those years.
+4. **Fixed seasonal pattern:** With $\gamma$ essentially zero, the model treats the seasonal pattern as fixed, while Table 3 suggests the busiest month may have shifted over time.
+5. **Inflation:** Since sales are in current dollars, part of the growth may be attributed to an increase in prices.
+6. **Preliminary data:** September 2026 is an initial estimate and may be revised.
+7. **Calendar effects:** The number of days and weekends in each month changes from year to year, and the model does not account for this.
+8. **What the results show:** The results show which model was most accurate for the 12 testing months, not the real-world reasons behind the sales pattern. Possible explanations, such as stimulus payments or changes in takeout habits after 2020, were not tested.
+
+## Future Improvements
+
+Future analyses could compare the Holt-Winters multiplicative model on shorter training windows, as in the previous report, to check whether leaving out older months or the 2020 drop changes its accuracy. Furthermore, the comparison could be repeated on several testing years to see whether the same model stays the most accurate. Finally, since the series uses current dollars, it is unclear whether the rise in sales stems from more demand or from higher prices. Adjusting the data for inflation can separate the two, which may assist supply and staffing readiness.
+
+# References
+
+Federal Reserve Bank of St. Louis. (2026). *Retail sales: Food services and drinking places (MRTSSM722USN)* [Data set]. U.S. Census Bureau, retrieved from FRED. Retrieved November 17, 2026, from <https://fred.stlouisfed.org/series/MRTSSM722USN>
+
+U.S. Census Bureau. (2026). *Monthly Retail Trade Survey: About the survey*. Retrieved November 17, 2026, from <https://www.census.gov/retail/mrts/about_the_surveys.html>
